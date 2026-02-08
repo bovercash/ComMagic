@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ComMagic - Serial Web Utility</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="https://unpkg.com/feather-icons"></script>
+    <style>
+        body { background-color: #f8f9fa; min-height: 100vh; display: flex; align-items: center; padding: 20px 0; }
+        #terminal { font-family: 'Courier New', monospace; height: 350px; resize: none; background: #1e1e1e; color: #0dfd05; font-size: 0.9rem; }
+        .card { border: none; box-shadow: 0 10px 30px rgba(0,0,0,0.1); border-radius: 12px; overflow: hidden; }
+        .card-header { border-bottom: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="row justify-content-center">
+        <div class="col-lg-8">
+            <div class="card">
+                <div class="card-header bg-dark text-white p-3 d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0 d-flex align-items-center"><i data-feather="cpu" class="me-2"></i> ComMagic - Serial Web Utility</h5>
+                    <div class="d-flex gap-2">
+                        <select id="baudRate" class="form-select form-select-sm" style="width: auto;">
+                            <option value="2400">2400 baud</option>
+                            <option value="4800">4800 baud</option>
+                            <option value="9600" selected>9600 baud</option>
+                            <option value="19200">19200 baud</option>
+                            <option value="38400">38400 baud</option>
+                            <option value="57600">57600 baud</option>
+                            <option value="115200">115200 baud</option>
+                        </select>
+                        <button id="connectBtn" class="btn btn-primary btn-sm px-3">
+                            <i data-feather="link"></i> Connect
+                        </button>
+                    </div>
+                </div>
+                <div class="card-body bg-white">
+                    <div id="statusBadge" class="badge bg-secondary mb-3">Disconnected</div>
+                    
+                    <div class="mb-3 position-relative">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <label class="form-label fw-bold mb-0">Console Output</label>
+                            <button id="clearBtn" class="btn btn-outline-secondary btn-sm border-0">
+                                <i data-feather="trash-2" style="width:14px"></i> Clear
+                            </button>
+                        </div>
+                        <textarea id="terminal" class="form-control" readonly placeholder="Waiting for data..."></textarea>
+                    </div>
+
+                    <div class="input-group mb-2">
+                        <span class="input-group-text bg-light text-muted"><i data-feather="terminal" style="width:16px"></i></span>
+                        <input type="text" id="cmdInput" class="form-control" placeholder="Type command..." disabled>
+                        <button id="sendBtn" class="btn btn-success px-4" disabled>
+                            <i data-feather="send"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    feather.replace();
+
+    let port, reader, writer;
+    const connectBtn = document.getElementById('connectBtn');
+    const sendBtn = document.getElementById('sendBtn');
+    const cmdInput = document.getElementById('cmdInput');
+    const terminal = document.getElementById('terminal');
+    const baudSelect = document.getElementById('baudRate');
+    const statusBadge = document.getElementById('statusBadge');
+    const clearBtn = document.getElementById('clearBtn');
+
+    // Toggle Connection
+    connectBtn.addEventListener('click', async () => {
+        if (port) {
+            await disconnect();
+            return;
+        }
+
+        try {
+            port = await navigator.serial.requestPort();
+            const baud = parseInt(baudSelect.value);
+
+            Swal.fire({
+                title: 'Connecting...',
+                text: `Opening port at ${baud} baud`,
+                allowOutsideClick: false,
+                didOpen: () => Swal.showLoading()
+            });
+
+            await port.open({ baudRate: baud });
+
+            // Success UI
+            statusBadge.innerText = `Connected (${baud})`;
+            statusBadge.className = "badge bg-success mb-3";
+            connectBtn.classList.replace('btn-primary', 'btn-danger');
+            connectBtn.innerHTML = `<i data-feather="x-circle"></i> Disconnect`;
+            cmdInput.disabled = false;
+            sendBtn.disabled = false;
+            baudSelect.disabled = true;
+            feather.replace();
+            
+            Swal.close();
+            readLoop();
+
+        } catch (err) {
+            Swal.fire('Error', err.message, 'error');
+            port = null;
+        }
+    });
+
+    async function disconnect() {
+        if (reader) await reader.cancel();
+        if (port) await port.close();
+        port = null;
+        
+        statusBadge.innerText = "Disconnected";
+        statusBadge.className = "badge bg-secondary mb-3";
+        connectBtn.classList.replace('btn-danger', 'btn-primary');
+        connectBtn.innerHTML = `<i data-feather="link"></i> Connect`;
+        cmdInput.disabled = true;
+        sendBtn.disabled = true;
+        baudSelect.disabled = false;
+        feather.replace();
+    }
+
+    // Write Logic
+    async function sendCommand() {
+        const command = cmdInput.value;
+        if (!command || !port) return;
+
+        try {
+            const encoder = new TextEncoder();
+            writer = port.writable.getWriter();
+            await writer.write(encoder.encode(command + "\r\n")); 
+            writer.releaseLock();
+            cmdInput.value = '';
+        } catch (err) {
+            Swal.fire('Send Error', err.message, 'error');
+        }
+    }
+
+    sendBtn.addEventListener('click', sendCommand);
+    cmdInput.addEventListener('keypress', (e) => { if(e.key === 'Enter') sendCommand(); });
+    clearBtn.addEventListener('click', () => { terminal.value = ''; });
+
+    // Read Logic
+    async function readLoop() {
+        while (port && port.readable) {
+            reader = port.readable.getReader();
+            try {
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    terminal.value += new TextDecoder().decode(value);
+                    terminal.scrollTop = terminal.scrollHeight;
+                }
+            } catch (err) {
+                console.error(err);
+                break;
+            } finally {
+                reader.releaseLock();
+            }
+        }
+    }
+</script>
+</body>
+</html>
